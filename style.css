@@ -1,0 +1,195 @@
+/* ==========================================
+   BASE & TYPOGRAPHY
+   ========================================== */
+*, ::before, ::after {
+  box-sizing: border-box;
+  font-family: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+}
+
+html, body {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden !important;
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-family: 'Poppins', ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.metric-num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================
+   TABLEAU EMBEDDED (UKURAN & SKALA TETAP)
+   ========================================== */
+.tableau-card-frame {
+  border-radius: 2px;
+  isolation: isolate;
+  transform: translateZ(0);
+}
+
+.scroll-strict-boundary {
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch !important;
+  touch-action: pan-y !important;
+  display: block;
+  position: relative;
+}
+
+.viz-canvas-scaled {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  min-height: 100%;
+  display: block;
+  zoom: 1;
+  touch-action: pan-y !important;
+}
+
+@media (min-width: 768px) {
+  .scroll-strict-boundary {
+    overflow-y: auto !important;
+    overflow-x: auto !important;
+    touch-action: pan-x pan-y !important;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .viz-canvas-scaled {
+    width: 1388px !important;
+    min-width: 1388px !important;
+    max-width: 1388px !important;
+    height: 100% !important;
+    margin: auto;
+    zoom: 0.65;
+    -moz-transform: scale(0.65);
+    -moz-transform-origin: center center;
+    touch-action: pan-x pan-y !important;
+  }
+}
+
+/* ==========================================
+   CUSTOM SCROLLBAR & RESPONSIVE HELPERS
+   ========================================== */
+.clean-scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+#publicViewWrapper canvas {
+  max-width: 100% !important;
+  touch-action: pan-y;
+}
+
+/* ==========================================
+   AREA UPLOAD FILE (AKSEN HIJAU TUA)
+   ========================================== */
+#publicEmptyState.drag-over {
+  border-color: #064e3b !important;
+  background-color: #ecfdf5 !important;
+  box-shadow: 0 0 0 3px rgba(6, 78, 59, 0.12);
+}
+
+/* ==========================================
+   INPUT, SELECT & SLIDER PANGKAS
+   ========================================== */
+input[type="number"],
+input[type="text"],
+select {
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+input[type="number"]:focus,
+input[type="text"]:focus,
+select:focus {
+  outline: none;
+  border-color: #334155;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.08);
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+input[type="range"]#sliderPangkas {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  background: #cbd5e1;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"]#sliderPangkas::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #0f172a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3);
+  cursor: pointer;
+}
+
+input[type="range"]#sliderPangkas::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #0f172a;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3);
+  cursor: pointer;
+}
+
+@media (max-width: 639px) {
+  input[type="range"]#sliderPangkas::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+
+  input[type="range"]#sliderPangkas::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+tableau-viz {
+  display: block;
+  border: none !important;
+  outline: none !important;
+}
