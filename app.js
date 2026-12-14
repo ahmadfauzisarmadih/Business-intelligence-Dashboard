@@ -545,14 +545,15 @@ function normalizeRows(rows) {
       jenis = 'Kredit';
     }
 
+    const dayNum = dateObj.getDate();
     const monthKey = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`;
     const monthLabel = dateObj.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
     const shortMonth = dateObj.toLocaleDateString('id-ID', { month: 'long' });
 
     normalized.push({
       date: dateObj,
-      dateStr: dateObj.toISOString().slice(0, 10),
-      day: dateObj.getDate(),
+      dateStr: `${monthKey}-${String(dayNum).padStart(2, '0')}`,
+      day: dayNum,
       monthKey,
       monthLabel,
       shortMonth,
@@ -672,19 +673,21 @@ const permanentDataLabelsPlugin = {
     chart.data.datasets.forEach((dataset, dsIndex) => {
       const meta = chart.getDatasetMeta(dsIndex);
       if (!meta || meta.hidden) return;
-      if (dataset.label === 'Batas Aman') return;
+      if (dataset.label === 'Batas Aman' || dataset.label === 'Batas Anomali') return;
 
       let importantIndices = null;
       if (chartType === 'line') {
         importantIndices = new Set();
         const vals = dataset.data.map(v => Number(v || 0));
 
-        if (canvasId === 'chartAdaptiveAnomaly') {
+        if (canvasId === 'chartAdaptabilityAnomaly') {
+          const uclLineDs = chart.data.datasets.find(d => d.label === 'Batas Anomali');
           const safeLineDs = chart.data.datasets.find(d => d.label === 'Batas Aman');
+          const uclLimit = uclLineDs && uclLineDs.data.length ? Number(uclLineDs.data[0] || 0) : 0;
           const safeLimit = safeLineDs && safeLineDs.data.length ? Number(safeLineDs.data[0] || 0) : 0;
           const anomalyRanked = vals
             .map((v, i) => ({ v, i }))
-            .filter(item => safeLimit > 0 && item.v >= safeLimit * 3)
+            .filter(item => (uclLimit > 0 ? item.v >= uclLimit : (safeLimit > 0 && item.v > safeLimit)))
             .sort((a, b) => b.v - a.v);
 
           for (const item of anomalyRanked) {
@@ -741,9 +744,9 @@ const permanentDataLabelsPlugin = {
           ctx.fillText(labelText, element.x, yPos);
         } else if (chartType === 'line') {
           ctx.fillStyle = dsIndex === 0 ? '#15803d' : '#b91c1c';
-          if (canvasId === 'chartAdaptiveAnomaly') {
+          if (canvasId === 'chartAdaptabilityAnomaly') {
             const ptColor = Array.isArray(dataset.pointBackgroundColor) ? dataset.pointBackgroundColor[idx] : '#b91c1c';
-            ctx.fillStyle = ptColor === '#f59e0b' ? '#b45309' : '#b91c1c';
+            ctx.fillStyle = ptColor === '#f59e0b' ? '#b45309' : (ptColor === '#15803d' ? '#15803d' : '#b91c1c');
           }
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
@@ -1194,6 +1197,251 @@ function evaluateCloserMethod(label, actualVal, haVal, wmaVal) {
 }
 
 // ==========================================
+// HELPER ADAPTABILITY & KESIMPULAN BI
+// ==========================================
+function computeAdaptabilityStats(sortedMonthKeys, dailyByDate, monthOperasionalTotal, monthActiveDateSets, dailyOperasionalSum, faktorPenurunanPengeluaran) {
+  const activeDateEntries = Object.entries(dailyByDate)
+    .filter(([, v]) => v > 0)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+
+  const dayActiveMonthCount = Array(31).fill(0);
+  activeDateEntries.forEach(([dateStr]) => {
+    const dayNum = Number(dateStr.slice(8, 10)) || 0;
+    if (dayNum >= 1 && dayNum <= 31) {
+      dayActiveMonthCount[dayNum - 1] += 1;
+    }
+  });
+
+  const cleanDailyOperasional = dailyOperasionalSum.map((v, idx) =>
+    dayActiveMonthCount[idx] > 0 ? Math.max(0, Number(v || 0) / dayActiveMonthCount[idx]) : 0
+  );
+
+  const activeDayValues = activeDateEntries.map(([, v]) => v);
+  const activeTotalDays = activeDayValues.length;
+
+  let activeMean = 0;
+  let stdDevDaily = 0;
+  let cvPct = 0;
+
+  if (activeTotalDays > 0) {
+    activeMean = activeDayValues.reduce((acc, v) => acc + v, 0) / activeTotalDays;
+    const variance = activeDayValues.reduce((acc, v) => acc + Math.pow(v - activeMean, 2), 0) / activeTotalDays;
+    stdDevDaily = Math.sqrt(variance);
+    cvPct = activeMean > 0 ? (stdDevDaily / activeMean) * 100 : 0;
+  }
+
+  const activeMonthKeys = sortedMonthKeys.filter(mk => (monthActiveDateSets[mk]?.size || 0) > 0);
+  const monthDailyAvgMap = {};
+  activeMonthKeys.forEach(mk => {
+    monthDailyAvgMap[mk] = (monthOperasionalTotal[mk] || 0) / Math.max(1, monthActiveDateSets[mk].size);
+  });
+
+  const dailyWmaStat = calcHaAndWma(monthDailyAvgMap, activeMonthKeys);
+  const baseDailyMean = activeMonthKeys.length > 0 ? dailyWmaStat.wma : 0;
+  const batasAmanHarian = Math.max(0, baseDailyMean * faktorPenurunanPengeluaran);
+
+  const rawUcl = baseDailyMean > 0
+    ? (stdDevDaily > 0 ? Math.max(baseDailyMean * 1.25, baseDailyMean + 1.5 * stdDevDaily) : baseDailyMean * 1.5)
+    : 0;
+  const batasAnomaliHarian = Math.max(0, rawUcl * faktorPenurunanPengeluaran);
+
+  let normalActiveCount = 0;
+  let warningActiveCount = 0;
+  let anomalyActiveCount = 0;
+  let topSpike = null;
+  const activeDateFlags = [];
+
+  activeDateEntries.forEach(([dateStr, nominal]) => {
+    let status = 'Normal';
+    if (batasAnomaliHarian > 0 && nominal >= batasAnomaliHarian) {
+      status = 'Anomali';
+      anomalyActiveCount += 1;
+    } else if (batasAmanHarian > 0 && nominal > batasAmanHarian) {
+      status = 'Warning';
+      warningActiveCount += 1;
+    } else {
+      normalActiveCount += 1;
+    }
+    const dayNum = Number(dateStr.slice(8, 10)) || 0;
+    const rec = { dateStr, day: dayNum, nominal, status };
+    activeDateFlags.push(rec);
+    if (!topSpike || nominal > topSpike.nominal) {
+      topSpike = rec;
+    }
+  });
+
+  const chartAnomalyDays = [];
+  cleanDailyOperasional.forEach((val, idx) => {
+    if (batasAnomaliHarian > 0 && val >= batasAnomaliHarian) {
+      chartAnomalyDays.push({ day: idx + 1, nominal: val, status: 'Anomali (>=UCL)' });
+    } else if (batasAmanHarian > 0 && val > batasAmanHarian) {
+      chartAnomalyDays.push({ day: idx + 1, nominal: val, status: 'Warning (>Batas Aman)' });
+    }
+  });
+
+  return {
+    cleanDailyOperasional,
+    baseDailyMean,
+    stdDevDaily,
+    cvPct,
+    batasAmanHarian,
+    batasAnomaliHarian,
+    activeTotalDays,
+    normalActiveCount,
+    warningActiveCount,
+    anomalyActiveCount,
+    topSpike,
+    activeDateFlags,
+    anomalyDays: chartAnomalyDays
+  };
+}
+
+function renderAdaptabilityConclusion(adaptStats, unCoveredDarurat, pangkasPct, danaDaruratInputVal) {
+  const badgeEl = document.getElementById('adaptabilityStatusBadge');
+  const pillEl = document.getElementById('adaptabilityMetricsPill');
+  const textEl = document.getElementById('adaptabilityConclusionText');
+  if (!badgeEl || !pillEl || !textEl) return;
+
+  const {
+    activeTotalDays,
+    normalActiveCount,
+    warningActiveCount,
+    anomalyActiveCount,
+    cvPct,
+    batasAmanHarian,
+    batasAnomaliHarian,
+    topSpike
+  } = adaptStats;
+
+  if (activeTotalDays === 0) {
+    badgeEl.textContent = 'Belum Ada Data';
+    badgeEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-700';
+    pillEl.textContent = '';
+    textEl.textContent = 'Belum ditemukan transaksi pengeluaran operasional untuk dianalisis.';
+    return;
+  }
+
+  const normalRatio = (normalActiveCount / activeTotalDays) * 100;
+  let statusLabel = 'Adaptabilitas Baik';
+  let badgeClass = 'bg-emerald-100 text-emerald-800';
+
+  if (unCoveredDarurat > 0 || anomalyActiveCount > 2 || normalRatio < 40) {
+    statusLabel = 'Rentan Anomali';
+    badgeClass = 'bg-rose-100 text-rose-700';
+  } else if (anomalyActiveCount > 0 || warningActiveCount > 0 || normalRatio < 60) {
+    statusLabel = 'Perlu Pengendalian';
+    badgeClass = 'bg-amber-100 text-amber-800';
+  }
+
+  badgeEl.textContent = statusLabel;
+  badgeEl.className = `px-2 py-0.5 rounded-full text-[10px] font-semibold ${badgeClass}`;
+  pillEl.textContent = `CV ${cvPct.toFixed(1).replace('.', ',')}% • ${activeTotalDays} Hari Aktif (${normalActiveCount} Normal, ${warningActiveCount} Warning, ${anomalyActiveCount} Anomali)`;
+
+  const spikeNote = topSpike
+    ? ` Puncak pengeluaran terjadi pada ${topSpike.dateStr} (${formatRp(topSpike.nominal)}, status ${topSpike.status}).`
+    : '';
+  const scenarioParts = [];
+  if (pangkasPct > 0) scenarioParts.push(`pangkas ${pangkasPct.toFixed(1).replace('.', ',')}%`);
+  if (danaDaruratInputVal > 0) scenarioParts.push(`darurat ${formatRp(danaDaruratInputVal)}`);
+  const scenarioNote = scenarioParts.length > 0
+    ? ` Skenario aktif (${scenarioParts.join(' & ')}) menyesuaikan batas aman menjadi ${formatRp(batasAmanHarian)}/hari dan batas anomali (UCL) ${formatRp(batasAnomaliHarian)}/hari.`
+    : ` Batas aman adaptif dihitung dari WMA harian aktif (${formatRp(batasAmanHarian)}/hari) dengan batas anomali +1,5σ (${formatRp(batasAnomaliHarian)}/hari).`;
+
+  let actionNote = ' Pola pengeluaran harian terjaga dan mudah beradaptasi terhadap target anggaran.';
+  if (unCoveredDarurat > 0) {
+    actionNote = ` Dana darurat melebihi kapasitas pemotongan sehingga terjadi defisit ${formatRp(unCoveredDarurat)}; naikkan persentase pangkas belanja.`;
+  } else if (anomalyActiveCount > 0) {
+    actionNote = ` Disarankan menahan pengeluaran harian di bawah ${formatRp(batasAmanHarian)} terutama pada tanggal rawan lonjakan.`;
+  } else if (warningActiveCount > 0) {
+    actionNote = ` Belum ada anomali ekstrem, namun perlu kontrol pada hari berstatus Warning agar tetap di bawah ${formatRp(batasAmanHarian)}/hari.`;
+  }
+
+  textEl.textContent = `Sebanyak ${normalActiveCount} dari ${activeTotalDays} hari aktif (${normalRatio.toFixed(0)}%) berada pada zona Normal.${spikeNote}${scenarioNote}${actionNote}`;
+}
+
+function renderOverallConclusion(ctxData) {
+  const scopeEl = document.getElementById('overallScopeLabel');
+  const healthBadgeEl = document.getElementById('overallHealthBadge');
+  const cashflowEl = document.getElementById('summaryCashflowText');
+  const forecastEl = document.getElementById('summaryForecastText');
+  const adaptEl = document.getElementById('summaryAdaptabilityText');
+  const actionEl = document.getElementById('summaryActionText');
+  const takeawayEl = document.getElementById('overallExecutiveTakeaway');
+  if (!healthBadgeEl || !cashflowEl || !forecastEl || !adaptEl || !actionEl || !takeawayEl) return;
+
+  const {
+    jumlahBulanAktual,
+    totalRows,
+    totalKreditAll,
+    totalDebitAll,
+    netSaldoAll,
+    bucketMapAll,
+    evalDebit,
+    evalKredit,
+    prediksiPemasukan,
+    prediksiPengeluaran,
+    adaptStats,
+    aktualTabungan,
+    targetTabungan,
+    pangkasLabel,
+    danaDaruratInputVal,
+    unCoveredDarurat,
+    proyeksiTabunganSetelahOptimasi,
+    proyeksiTotalTabunganOptimasi,
+    estimasiLabelText,
+    sisaGapTarget,
+    optEntries
+  } = ctxData;
+
+  if (scopeEl) {
+    scopeEl.textContent = `Basis seluruh data: ${jumlahBulanAktual} bulan (${totalRows} transaksi) • Sintesis deskriptif, prediktif, adaptability, dan optimasi`;
+  }
+
+  const baseDenom = totalKreditAll > 0 ? totalKreditAll : 1;
+  const expenseRatioPct = totalKreditAll > 0 ? (totalDebitAll / totalKreditAll) * 100 : 0;
+  const needsPct = ((bucketMapAll.Needs || 0) / baseDenom) * 100;
+  const wantsPct = ((bucketMapAll.Wants || 0) / baseDenom) * 100;
+  const savingsPct = ((bucketMapAll.Savings || 0) / baseDenom) * 100;
+
+  let healthScore = 0;
+  if (netSaldoAll >= 0 && expenseRatioPct <= 85) healthScore += 1;
+  if (proyeksiTotalTabunganOptimasi >= targetTabungan || (proyeksiTabunganSetelahOptimasi > 0 && unCoveredDarurat === 0)) healthScore += 1;
+  if (adaptStats.anomalyActiveCount <= 1 && unCoveredDarurat === 0) healthScore += 1;
+
+  if (netSaldoAll < 0 || unCoveredDarurat > 0 || healthScore === 0) {
+    healthBadgeEl.textContent = 'Perlu Penyesuaian';
+    healthBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-rose-100 text-rose-700 flex-shrink-0';
+  } else if (healthScore < 3) {
+    healthBadgeEl.textContent = 'Kondisi Waspada';
+    healthBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-amber-100 text-amber-800 flex-shrink-0';
+  } else {
+    healthBadgeEl.textContent = 'Kondisi Sehat';
+    healthBadgeEl.className = 'px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-emerald-100 text-emerald-800 flex-shrink-0';
+  }
+
+  cashflowEl.textContent = `Kredit ${formatRp(totalKreditAll)} vs Debit ${formatRp(totalDebitAll)} (rasio ${expenseRatioPct.toFixed(1).replace('.', ',')}%). Saldo bersih ${formatRp(netSaldoAll)}. Alokasi Needs ${needsPct.toFixed(1).replace('.', ',')}% • Wants ${wantsPct.toFixed(1).replace('.', ',')}% • Savings ${savingsPct.toFixed(1).replace('.', ',')}%.`;
+
+  forecastEl.textContent = `Debit lebih mendekati ${evalDebit.shortMethod} (akurasi ${evalDebit.accuracyPct.toFixed(1).replace('.', ',')}%), sedangkan Kredit mendekati ${evalKredit.shortMethod} (${evalKredit.accuracyPct.toFixed(1).replace('.', ',')}%). Rata-rata masuk ${formatRp(prediksiPemasukan)}/bln & keluar ${formatRp(prediksiPengeluaran)}/bln.`;
+
+  adaptEl.textContent = `Batas aman ${formatRp(adaptStats.batasAmanHarian)}/hari dan batas anomali ${formatRp(adaptStats.batasAnomaliHarian)}/hari (CV ${adaptStats.cvPct.toFixed(1).replace('.', ',')}%). Dari ${adaptStats.activeTotalDays} hari aktif: ${adaptStats.normalActiveCount} Normal, ${adaptStats.warningActiveCount} Warning, ${adaptStats.anomalyActiveCount} Anomali.`;
+
+  const daruratText = danaDaruratInputVal > 0 ? ` + darurat ${formatRp(danaDaruratInputVal)}` : '';
+  actionEl.textContent = `Tabungan terkumpul ${formatRp(aktualTabungan)} dari target ${formatRp(targetTabungan)}. Dengan pangkas ${pangkasLabel}%${daruratText}, proyeksi bulan depan ${formatRp(proyeksiTabunganSetelahOptimasi)} (estimasi ${estimasiLabelText}).`;
+
+  const topCat = optEntries.length > 0 ? `${optEntries[0][0]} (${formatRp(optEntries[0][1])}/bln)` : 'pengeluaran utama';
+  if (unCoveredDarurat > 0) {
+    takeawayEl.textContent = `Kebutuhan dana darurat menimbulkan defisit ${formatRp(unCoveredDarurat)}. Prioritaskan menaikkan persentase pangkas belanja pada pos ${topCat} atau alihkan ke mode Prioritas Pangkas Belanja Dulu.`;
+  } else if (sisaGapTarget > 0 && proyeksiTabunganSetelahOptimasi <= 0) {
+    takeawayEl.textContent = `Laju tabungan terhenti sementara target masih kurang ${formatRp(sisaGapTarget)}. Pangkas pos ${topCat} dan kendalikan belanja harian di bawah ${formatRp(adaptStats.batasAmanHarian)} agar tabungan kembali positif.`;
+  } else if (adaptStats.anomalyActiveCount > 0 || needsPct > 50 || wantsPct > 30) {
+    const overPos = needsPct > 50 ? `Needs (${needsPct.toFixed(1).replace('.', ',')}% > 50%)` : (wantsPct > 30 ? `Wants (${wantsPct.toFixed(1).replace('.', ',')}% > 30%)` : `${adaptStats.anomalyActiveCount} hari anomali`);
+    takeawayEl.textContent = `Perhatikan ${overPos} serta kendalikan pengeluaran pada pos terbesar ${topCat} di bawah ${formatRp(adaptStats.batasAmanHarian)}/hari agar target ${formatRp(targetTabungan)} lebih cepat tercapai (${estimasiLabelText}).`;
+  } else {
+    takeawayEl.textContent = `Arus kas surplus dan struktur anggaran adaptif. Pertahankan batas belanja harian di bawah ${formatRp(adaptStats.batasAmanHarian)}/hari serta konsistensi alokasi tabungan untuk menjaga ketahanan finansial.`;
+  }
+}
+
+// ==========================================
 // RENDER TAB 2: BI & PREDIKSI
 // ==========================================
 function renderPredictiveSection() {
@@ -1203,21 +1451,28 @@ function renderPredictiveSection() {
   const sortedMonthKeys = Array.from(new Set(allTransactions.map(t => t.monthKey))).sort();
   const jumlahBulanAktual = Math.max(1, sortedMonthKeys.length);
 
+  let totalKreditAll = 0;
+  let totalDebitAll = 0;
   let kreditOperasional = 0;
   let aktualTabungan = 0;
   let totalOperasional = 0;
   let totalBbmKonsumsi = 0;
 
+  const bucketMapAll = { Needs: 0, Savings: 0, Wants: 0 };
   const monthlyKreditNoSisa = {};
   const monthlyDebitAll = {};
   const catOperasionalMap = {};
   const dailyOperasionalSum = Array(31).fill(0);
+  const dailyByDate = {};
+  const monthOperasionalTotal = {};
+  const monthActiveDateSets = {};
   const cellNetMap = {};
 
   allTransactions.forEach(t => {
     const akun = mapToSaldoGroup(t.saldo, t.metode);
 
     if (t.jenis === 'Kredit') {
+      totalKreditAll += t.nominal;
       if (!t.kategori.toLowerCase().includes('sisa saldo')) {
         kreditOperasional += t.nominal;
         monthlyKreditNoSisa[t.monthKey] = (monthlyKreditNoSisa[t.monthKey] || 0) + t.nominal;
@@ -1225,6 +1480,8 @@ function renderPredictiveSection() {
       const cellKey = `${akun}|${t.monthKey}`;
       cellNetMap[cellKey] = (cellNetMap[cellKey] || 0) + t.nominal;
     } else {
+      totalDebitAll += t.nominal;
+      bucketMapAll[t.bucket] = (bucketMapAll[t.bucket] || 0) + t.nominal;
       monthlyDebitAll[t.monthKey] = (monthlyDebitAll[t.monthKey] || 0) + t.nominal;
 
       const catLower = t.kategori.toLowerCase();
@@ -1238,6 +1495,10 @@ function renderPredictiveSection() {
         }
         catOperasionalMap[t.kategori] = (catOperasionalMap[t.kategori] || 0) + t.nominal;
         dailyOperasionalSum[t.day - 1] += t.nominal;
+        dailyByDate[t.dateStr] = (dailyByDate[t.dateStr] || 0) + t.nominal;
+        monthOperasionalTotal[t.monthKey] = (monthOperasionalTotal[t.monthKey] || 0) + t.nominal;
+        if (!monthActiveDateSets[t.monthKey]) monthActiveDateSets[t.monthKey] = new Set();
+        monthActiveDateSets[t.monthKey].add(t.dateStr);
 
         const cellKey = `${akun}|${t.monthKey}`;
         cellNetMap[cellKey] = (cellNetMap[cellKey] || 0) - t.nominal;
@@ -1353,15 +1614,19 @@ function renderPredictiveSection() {
     .map(item => [item.cat, item.val * rasioSisaBelanja])
     .sort((a, b) => b[1] - a[1]);
 
-  // Garis harian TETAP nilai aktual dataset; hanya reference line Batas Aman yang turun
-  const efektifHariPerBulan = 26.202676864244744;
-  const avgDailyOperasional = Math.max(0, totalOperasional / (jumlahBulanAktual * efektifHariPerBulan));
   const faktorPenurunanPengeluaran = prediksiPengeluaran > 0
     ? Math.max(0, (totalBaseOptExpense * rasioSisaBelanja) / prediksiPengeluaran)
     : (1 - pangkasBelanja);
 
-  const batasAmanHarian = Math.max(0, avgDailyOperasional * faktorPenurunanPengeluaran);
-  const cleanDailyOperasional = dailyOperasionalSum.map(v => Math.max(0, Number(v || 0)));
+  const adaptStats = computeAdaptabilityStats(
+    sortedMonthKeys,
+    dailyByDate,
+    monthOperasionalTotal,
+    monthActiveDateSets,
+    dailyOperasionalSum,
+    faktorPenurunanPengeluaran
+  );
+  const { batasAmanHarian, batasAnomaliHarian, cleanDailyOperasional, anomalyDays } = adaptStats;
 
   const formatEstimasiLabel = (sisaGap, lajuBulanan) => {
     if (sisaGap <= 0) return '0,0 Bulan (Tercapai)';
@@ -1383,7 +1648,7 @@ function renderPredictiveSection() {
   optEstEl.textContent = estimasiLabelText;
   optEstEl.className = `metric-num text-[11px] font-semibold ${proyeksiTabunganSetelahOptimasi <= 0 && sisaGapTarget > 0 ? 'text-rose-600' : 'text-emerald-700'}`;
 
-  document.getElementById('predSafeDaily').textContent = `Batas Aman Pengeluaran Bulan Depan : Rp${formatNum(batasAmanHarian)}/Hari`;
+  document.getElementById('predSafeDaily').textContent = `Batas Aman Adaptif : Rp${formatNum(batasAmanHarian)}/Hari • Batas Anomali (UCL) : Rp${formatNum(batasAnomaliHarian)}/Hari`;
 
   const predSaldoListEl = document.getElementById('predSaldoBreakdownList');
   predSaldoListEl.innerHTML = '';
@@ -1439,13 +1704,13 @@ function renderPredictiveSection() {
     ? 'Target Tercapai!'
     : `Kurang Rp ${formatNum(selisihTarget)}`;
 
+  const unCoveredDarurat = Math.max(0, danaDaruratInputVal - (potongDariTabungan + sisaTutupDariPengeluaran));
   let daruratInfo = '';
   if (danaDaruratInputVal > 0) {
     const parts = [];
     if (potongDariTabungan > 0) parts.push(`Tabungan -Rp ${formatNum(potongDariTabungan)}`);
     if (sisaTutupDariPengeluaran > 0) parts.push(`Kategori -Rp ${formatNum(sisaTutupDariPengeluaran)}`);
-    const unCovered = Math.max(0, danaDaruratInputVal - (potongDariTabungan + sisaTutupDariPengeluaran));
-    if (unCovered > 0) parts.push(`Defisit Rp ${formatNum(unCovered)}`);
+    if (unCoveredDarurat > 0) parts.push(`Defisit Rp ${formatNum(unCoveredDarurat)}`);
     daruratInfo = ` • Darurat (${parts.join(', ')})`;
   }
 
@@ -1455,13 +1720,29 @@ function renderPredictiveSection() {
   optCaptionEl.textContent = optimasiCaptionText;
   optCaptionEl.className = `metric-num text-[11px] font-medium mt-0.5 break-words ${selisihOpt < 0 ? 'text-rose-700' : 'text-emerald-700'}`;
 
-  const anomalyDays = [];
-  cleanDailyOperasional.forEach((val, idx) => {
-    if (batasAmanHarian > 0 && val >= batasAmanHarian * 3) {
-      anomalyDays.push({ day: idx + 1, nominal: val, status: 'Anomali (>=3x)' });
-    } else if (batasAmanHarian > 0 && val > batasAmanHarian) {
-      anomalyDays.push({ day: idx + 1, nominal: val, status: 'Warning (>Batas Aman)' });
-    }
+  renderAdaptabilityConclusion(adaptStats, unCoveredDarurat, pangkasPct, danaDaruratInputVal);
+  renderOverallConclusion({
+    jumlahBulanAktual,
+    totalRows: allTransactions.length,
+    totalKreditAll,
+    totalDebitAll,
+    netSaldoAll: totalKreditAll - totalDebitAll,
+    bucketMapAll,
+    evalDebit,
+    evalKredit,
+    prediksiPemasukan,
+    prediksiPengeluaran,
+    adaptStats,
+    aktualTabungan,
+    targetTabungan,
+    pangkasLabel,
+    danaDaruratInputVal,
+    unCoveredDarurat,
+    proyeksiTabunganSetelahOptimasi,
+    proyeksiTotalTabunganOptimasi,
+    estimasiLabelText,
+    sisaGapTarget,
+    optEntries
   });
 
   latestBiState = {
@@ -1492,6 +1773,8 @@ function renderPredictiveSection() {
     proyeksiTotalTabunganOptimasi,
     optimasiCaptionText,
     batasAmanHarian,
+    batasAnomaliHarian,
+    adaptStats,
     anomalyDays,
     optEntries
   };
@@ -1645,13 +1928,13 @@ function renderPredictiveSection() {
   });
 
   const pointColors = cleanDailyOperasional.map(v => {
-    if (batasAmanHarian > 0 && v >= batasAmanHarian * 3) return '#e15759';
-    if (v > batasAmanHarian) return '#f59e0b';
+    if (batasAnomaliHarian > 0 && v >= batasAnomaliHarian) return '#e15759';
+    if (batasAmanHarian > 0 && v > batasAmanHarian) return '#f59e0b';
     return '#15803d';
   });
 
   destroyChart('anomaly');
-  charts.anomaly = new Chart(document.getElementById('chartAdaptiveAnomaly'), {
+  charts.anomaly = new Chart(document.getElementById('chartAdaptabilityAnomaly'), {
     type: 'line',
     data: {
       labels: Array.from({ length: 31 }, (_, i) => i + 1),
@@ -1671,8 +1954,16 @@ function renderPredictiveSection() {
         {
           label: 'Batas Aman',
           data: Array(31).fill(Math.round(batasAmanHarian)),
-          borderColor: '#e15759',
+          borderColor: '#f59e0b',
           borderDash: [5, 5],
+          borderWidth: 1.5,
+          pointRadius: 0
+        },
+        {
+          label: 'Batas Anomali',
+          data: Array(31).fill(Math.round(batasAnomaliHarian)),
+          borderColor: '#e15759',
+          borderDash: [3, 3],
           borderWidth: 1.5,
           pointRadius: 0
         }
@@ -1766,7 +2057,7 @@ function cloneChartConfigWithDesktopScale(origChart) {
       barThickness: isHorizontal
         ? (canvasId === 'chartPrediksiTabungan' ? 24 : (canvasId === 'chartOptimasiTabungan' ? 26 : undefined))
         : (type === 'bar' ? 40 : undefined),
-      pointRadius: type === 'line' ? (canvasId === 'chartAdaptiveAnomaly' ? 4 : 2.2) : ds.pointRadius
+      pointRadius: type === 'line' ? (ds.pointRadius === 0 ? 0 : (canvasId === 'chartAdaptabilityAnomaly' ? 4 : 2.2)) : ds.pointRadius
     }))
   };
 
@@ -1792,8 +2083,8 @@ function cloneChartConfigWithDesktopScale(origChart) {
         ticks: {
           font: { family: 'Poppins', size: 9.5 },
           maxRotation: 0,
-          autoSkip: canvasId === 'chartDailyTrend' || canvasId === 'chartAdaptiveAnomaly' ? false : undefined,
-          maxTicksLimit: canvasId === 'chartDailyTrend' || canvasId === 'chartAdaptiveAnomaly' ? 31 : undefined,
+          autoSkip: canvasId === 'chartDailyTrend' || canvasId === 'chartAdaptabilityAnomaly' ? false : undefined,
+          maxTicksLimit: canvasId === 'chartDailyTrend' || canvasId === 'chartAdaptabilityAnomaly' ? 31 : undefined,
           callback: isHorizontal ? (val) => Number(val || 0).toLocaleString('id-ID') : undefined
         }
       },
@@ -2110,6 +2401,23 @@ function buildDesktopPrintStage(sourceSectionId) {
             c2.style.flex = 'none';
           }
         }
+      }
+    }
+
+    if (rows[4]) {
+      rows[4].style.flexShrink = '0';
+      const summaryHeader = rows[4].children[0];
+      if (summaryHeader) {
+        summaryHeader.style.display = 'flex';
+        summaryHeader.style.flexDirection = 'row';
+        summaryHeader.style.alignItems = 'center';
+        summaryHeader.style.justifyContent = 'space-between';
+      }
+      const summaryGrid = rows[4].children[1];
+      if (summaryGrid) {
+        summaryGrid.style.display = 'grid';
+        summaryGrid.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+        summaryGrid.style.gap = '10px';
       }
     }
   }

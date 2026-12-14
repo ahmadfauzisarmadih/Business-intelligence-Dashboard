@@ -538,21 +538,31 @@
 
               </div>
 
-              <!-- Baris 3: Adaptive Anomali -->
+              <!-- Baris 3: Adaptability Anomali -->
               <div class="bg-white border border-slate-200 rounded-lg p-3 sm:p-3.5 min-w-0">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100">
                   <div class="min-w-0">
-                    <h3 class="text-xs font-semibold text-slate-900">Adaptive Anomali Pengeluaran Harian</h3>
-                    <p id="predSafeDaily" class="metric-num text-[11px] font-medium text-slate-700 mt-0.5 break-words">Batas Aman Pengeluaran Bulan Depan : Rp0/Hari</p>
+                    <h3 class="text-xs font-semibold text-slate-900">Adaptability Batas Pengeluaran &amp; Anomali Harian</h3>
+                    <p id="predSafeDaily" class="metric-num text-[11px] font-medium text-slate-700 mt-0.5 break-words">Batas Aman Adaptif : Rp0/Hari • Batas Anomali (UCL) : Rp0/Hari</p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2.5 sm:gap-3 text-[10px] text-slate-500 flex-shrink-0">
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-700"></span>Normal</span>
                     <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Warning (&gt;Batas Aman)</span>
-                    <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-600"></span>Anomali (&ge;3x)</span>
+                    <span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-600"></span>Anomali (&ge;UCL +1,5&sigma;)</span>
                   </div>
                 </div>
                 <div class="relative h-44 sm:h-48 w-full">
-                  <canvas id="chartAdaptiveAnomaly"></canvas>
+                  <canvas id="chartAdaptabilityAnomaly"></canvas>
+                </div>
+                <div id="adaptabilityConclusionBox" class="mt-2.5 pt-2.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2 bg-slate-50/80 border border-slate-200/70 rounded-md px-3 py-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Kesimpulan Adaptability</span>
+                      <span id="adaptabilityStatusBadge" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200 text-slate-700">-</span>
+                      <span id="adaptabilityMetricsPill" class="metric-num text-[10px] text-slate-500"></span>
+                    </div>
+                    <p id="adaptabilityConclusionText" class="text-[11px] text-slate-700 leading-relaxed break-words">-</p>
+                  </div>
                 </div>
               </div>
 
@@ -609,6 +619,41 @@
                   </div>
                 </div>
 
+              </div>
+
+              <!-- Baris 5: Kesimpulan Keseluruhan & Rekomendasi BI -->
+              <div id="overallConclusionCard" class="bg-white border border-slate-200 rounded-lg p-3 sm:p-3.5 space-y-2.5 min-w-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div class="min-w-0">
+                    <h3 class="text-xs font-semibold text-slate-900">Kesimpulan Keseluruhan &amp; Rekomendasi BI</h3>
+                    <p id="overallScopeLabel" class="text-[10px] text-slate-500 mt-0.5">Sintesis arus kas aktual, evaluasi peramalan, adaptability harian, dan simulasi tabungan</p>
+                  </div>
+                  <span id="overallHealthBadge" class="px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-slate-100 text-slate-700 flex-shrink-0">-</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-[11px]">
+                  <div class="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 space-y-1">
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Arus Kas &amp; 50/30/20</div>
+                    <p id="summaryCashflowText" class="metric-num text-[10.5px] text-slate-700 leading-relaxed">-</p>
+                  </div>
+                  <div class="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 space-y-1">
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Evaluasi Peramalan</div>
+                    <p id="summaryForecastText" class="metric-num text-[10.5px] text-slate-700 leading-relaxed">-</p>
+                  </div>
+                  <div class="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 space-y-1">
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Adaptability Harian</div>
+                    <p id="summaryAdaptabilityText" class="metric-num text-[10.5px] text-slate-700 leading-relaxed">-</p>
+                  </div>
+                  <div class="p-2.5 rounded-md bg-slate-50 border border-slate-200/80 space-y-1">
+                    <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Target &amp; Optimasi</div>
+                    <p id="summaryActionText" class="metric-num text-[10.5px] text-slate-700 leading-relaxed">-</p>
+                  </div>
+                </div>
+
+                <div class="rounded-md bg-slate-900 text-white px-3 py-2 text-[11px] leading-relaxed">
+                  <span class="font-semibold text-emerald-300 mr-1">Rekomendasi Utama:</span>
+                  <span id="overallExecutiveTakeaway" class="text-slate-100">-</span>
+                </div>
               </div>
 
             </div>
